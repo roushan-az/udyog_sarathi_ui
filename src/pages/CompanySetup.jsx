@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { CheckCircle2 } from 'lucide-react'
+import { useLocation, useNavigate } from 'react-router-dom'
+import { ArrowLeft, CheckCircle2 } from 'lucide-react'
 import Logo from '../components/common/Logo'
 import { Field, Input, Select, Checkbox } from '../components/common/Form'
 import Button from '../components/common/Button'
@@ -92,8 +92,11 @@ function validateStep(step, form) {
 }
 
 export default function CompanySetup() {
+  const location = useLocation()
+  const fromDashboard = Boolean(location.state?.fromDashboard)
+
   const [step, setStep] = useState(1)
-  const [showMobileIntro, setShowMobileIntro] = useState(true)
+  const [showMobileIntro, setShowMobileIntro] = useState(!fromDashboard)
   const [form, setForm] = useState(initialForm)
   const [touched, setTouched] = useState({})
   const [serverError, setServerError] = useState('')
@@ -122,6 +125,10 @@ export default function CompanySetup() {
   const back = () => {
     setServerError('')
     setStep((s) => Math.max(s - 1, 1))
+  }
+
+  const goDashboard = () => {
+    navigate('/dashboard', { replace: true })
   }
 
   const handleSave = async () => {
@@ -181,6 +188,16 @@ export default function CompanySetup() {
         {showMobileIntro ? (
           <>
             <div className="flex-1 overflow-y-auto px-6 pt-14">
+              {fromDashboard && (
+                <button
+                  type="button"
+                  onClick={goDashboard}
+                  className="mb-4 inline-flex items-center gap-1.5 text-sm font-semibold text-[#0b7a3e]"
+                >
+                  <ArrowLeft size={16} />
+                  डैशबोर्ड पर वापस जाएं
+                </button>
+              )}
               <div className="w-[82%]">
                 <Logo variant="stacked" size="xl" className="!w-full" />
               </div>
@@ -232,7 +249,17 @@ export default function CompanySetup() {
           </>
         ) : (
           <>
-            <div className="pt-[max(2rem,env(safe-area-inset-top))] pb-2 px-5">
+            <div className="pt-[max(1.5rem,env(safe-area-inset-top))] pb-2 px-5">
+              {fromDashboard && (
+                <button
+                  type="button"
+                  onClick={goDashboard}
+                  className="mb-2 inline-flex items-center gap-1.5 text-xs font-semibold text-[#0b7a3e]"
+                >
+                  <ArrowLeft size={15} />
+                  डैशबोर्ड पर वापस जाएं
+                </button>
+              )}
               <h3 className={`text-center text-[19px] font-bold ${NAVY}`}>{MOBILE_TITLES[step - 1]}</h3>
               <div className="mt-4"><MobileStepper reached={step + 1} /></div>
             </div>
@@ -256,10 +283,10 @@ export default function CompanySetup() {
               <button
                 type="button"
                 disabled={saving}
-                onClick={step === 1 ? () => setShowMobileIntro(true) : back}
+                onClick={step === 1 ? (fromDashboard ? goDashboard : () => setShowMobileIntro(true)) : back}
                 className={`flex-1 h-12 rounded-lg border border-slate-300 bg-white text-base font-bold disabled:opacity-50 ${NAVY}`}
               >
-                वापस
+                {step === 1 && fromDashboard ? 'रद्द करें' : 'वापस'}
               </button>
               <button
                 type="button"
@@ -277,11 +304,23 @@ export default function CompanySetup() {
       {/* ===================== DESKTOP (landscape) ===================== */}
       <div className="hidden lg:flex lg:flex-col w-full min-h-screen px-8 xl:px-14 py-6">
         <div className="flex items-center justify-between mb-5">
-          {step < 5 ? (
-            <p className="text-base font-semibold text-brandGreen-700 flex items-center gap-1.5">
-              <span className="text-brandGreen-600">➜</span> Step - {step} ({STEP_TITLES[step - 1]})
-            </p>
-          ) : <span />}
+          <div className="flex items-center gap-4">
+            {fromDashboard && (
+              <button
+                type="button"
+                onClick={goDashboard}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <ArrowLeft size={16} />
+                डैशबोर्ड पर जाएं
+              </button>
+            )}
+            {step < 5 ? (
+              <p className="text-base font-semibold text-brandGreen-700 flex items-center gap-1.5">
+                <span className="text-brandGreen-600">➜</span> Step - {step} ({STEP_TITLES[step - 1]})
+              </p>
+            ) : <span />}
+          </div>
           <Logo size="md" />
         </div>
 
@@ -330,7 +369,7 @@ export default function CompanySetup() {
                   )}
                 </div>
                 <div className="flex items-center justify-end gap-3 mt-8 pt-5 border-t border-slate-100">
-                  <Button variant="outline" disabled={saving} onClick={step === 1 ? undefined : back}>
+                  <Button variant="outline" disabled={saving} onClick={step === 1 ? (fromDashboard ? goDashboard : undefined) : back}>
                     {step === 1 ? 'रद्द करें' : 'वापस'}
                   </Button>
                   {step < 4 ? (

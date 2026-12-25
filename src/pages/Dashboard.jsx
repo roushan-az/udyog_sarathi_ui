@@ -1,9 +1,9 @@
-import React, { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import React, { useCallback, useEffect, useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
 import {
   ShoppingBag, ShoppingCart, Wallet, TrendingUp, ChevronRight, Clock,
   Download, UserCheck, BarChart3, FileText, Banknote, FileWarning, ShieldCheck, Timer, ReceiptText,
-  Menu, Bell, Home, Users, X, Settings,
+  Menu, Bell, Home, Users, X, Settings, RefreshCw,
 } from 'lucide-react'
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts'
 import Layout from '../components/layout/Layout'
@@ -16,6 +16,7 @@ import { formatINR } from '../utils/format'
 const C = {
   green: '#14612e',
   greenInk: '#15803d',
+  red: '#dc2626',
   blue: '#2563eb',
   link: '#1d4ed8',
   orange: '#f59e0b',
@@ -46,6 +47,8 @@ const TYPE_STYLE = {
 const card = 'bg-white rounded-xl'
 const cardStyle = { border: `1px solid ${C.border}`, boxShadow: '0 1px 2px rgba(16,24,40,0.04)' }
 
+const SYNC_INTERVAL_MS = 30000 // Auto-sync every 30 seconds
+
 function formatDateHI(isoDate) {
   if (!isoDate) return 'सक्रिय'
   const d = new Date(isoDate)
@@ -54,29 +57,63 @@ function formatDateHI(isoDate) {
 }
 
 export default function Dashboard() {
-  const { company, pushToast } = useApp()
+  const { company, setCompany } = useApp()
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
+  const [syncing, setSyncing] = useState(false)
+  const [error, setError] = useState('')
   const [lastUpdated, setLastUpdated] = useState('')
 
+  const fetchLiveDashboard = useCallback(async ({ silent = false } = {}) => {
+    if (silent) {
+      setSyncing(true)
+    } else {
+      setLoading(true)
+    }
+    setError('')
+
+    try {
+      const [dashRes, compRes] = await Promise.all([
+        udyogApi.getDashboard(),
+        !company?.owner_name ? udyogApi.getCompany().catch(() => null) : Promise.resolve(null),
+      ])
+      setData(dashRes)
+      if (compRes && setCompany) {
+        setCompany(compRes)
+      }
+      setLastUpdated(
+        new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true })
+      )
+    } catch (err) {
+      setError(err.message || 'डैशबोर्ड डेटा लोड नहीं हो सका।')
+    } finally {
+      setLoading(false)
+      setSyncing(false)
+    }
+  }, [company?.owner_name, setCompany])
+
+  // Initial load + 30s live polling + refresh when tab regains focus
   useEffect(() => {
-    let active = true
-    udyogApi.getDashboard()
-      .then((res) => {
-        if (!active) return
-        setData(res)
-        setLastUpdated(
-          new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true })
-        )
-      })
-      .catch((err) => {
-        if (active) pushToast(err.message || 'डैशबोर्ड लोड नहीं हो सका', 'warn')
-      })
-      .finally(() => {
-        if (active) setLoading(false)
-      })
-    return () => { active = false }
-  }, [pushToast])
+    fetchLiveDashboard({ silent: false })
+
+    const intervalId = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchLiveDashboard({ silent: true })
+      }
+    }, SYNC_INTERVAL_MS)
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        fetchLiveDashboard({ silent: true })
+      }
+    }
+
+    document.addEventListener('visibilitychange', handleVisibility)
+    return () => {
+      clearInterval(intervalId)
+      document.removeEventListener('visibilitychange', handleVisibility)
+    }
+  }, [fetchLiveDashboard])
 
   const stats = data?.today_stats || {
     today_sales: { amount: 0, count: 0 },
@@ -99,60 +136,71 @@ export default function Dashboard() {
   const ownerName = company?.owner_name || company?.ownerName || 'व्यापारी'
   const licenseDateText = formatDateHI(reminders.license_valid_until || company?.license_valid_until)
 
+  const todayProfitColor = Number(stats.today_profit.amount) < 0 ? C.red : C.text
+  const monthProfitColor = Number(month.total_profit) < 0 ? C.red : C.greenInk
+
   const statCards = [
-    { icon: ShoppingBag, bg: '#16a34a', label: 'कुल बिक्री (आज)', data: stats.today_sales, sub: (d) => `${d.count} बिल` },
-    { icon: ShoppingCart, bg: '#2563eb', label: 'कुल खरीद (आज)', data: stats.today_purchase, sub: (d) => `${d.count} बिल` },
-    { icon: Wallet, bg: '#f59e0b', label: 'कुल खर्च (आज)', data: stats.today_expense, sub: (d) => `${d.count} खर्च` },
-    { icon: TrendingUp, bg: '#16a34a', label: 'कुल लाभ (अनुमानित)', data: stats.today_profit, sub: (d) => d.label || 'आज' },
+    { icon: ShoppingBag, bg: '#16a34a', label: 'कुल बिक्री (आज)', data: stats.today_sales, sub: (d) => `${d.count} बिल`, to: '/sales-bill', valColor: C.text },
+    { icon: ShoppingCart, bg: '#2563eb', label: 'कुल खरीद (आज)', data: stats.today_purchase, sub: (d) => `${d.count} बिल`, to: '/purchase-bill', valColor: C.text },
+    { icon: Wallet, bg: '#f59e0b', label: 'कुल खर्च (आज)', data: stats.today_expense, sub: (d) => `${d.count} खर्च`, to: '/expense', valColor: C.text },
+    { icon: TrendingUp, bg: Number(stats.today_profit.amount) < 0 ? '#dc2626' : '#16a34a', label: 'कुल लाभ (अनुमानित)', data: stats.today_profit, sub: (d) => d.label || 'आज', to: '/reports', valColor: todayProfitColor },
   ]
 
   const mStats = [
-    { icon: ShoppingBag, color: '#16a34a', tint: '#dcfce7', label: 'कुल बिक्री', data: stats.today_sales, sub: (d) => `${d.count} बिल` },
-    { icon: ShoppingCart, color: '#2563eb', tint: '#dbeafe', label: 'कुल खरीद', data: stats.today_purchase, sub: (d) => `${d.count} बिल` },
-    { icon: ReceiptText, color: '#f59e0b', tint: '#ffedd5', label: 'कुल खर्च', data: stats.today_expense, sub: (d) => `${d.count} खर्च` },
-    { icon: TrendingUp, color: '#16a34a', tint: '#dcfce7', label: 'कुल लाभ (अनुमानित)', data: stats.today_profit, sub: () => 'इस माह' },
+    { icon: ShoppingBag, color: '#16a34a', tint: '#dcfce7', label: 'कुल बिक्री', data: stats.today_sales, sub: (d) => `${d.count} बिल`, to: '/sales-bill', valColor: C.text },
+    { icon: ShoppingCart, color: '#2563eb', tint: '#dbeafe', label: 'कुल खरीद', data: stats.today_purchase, sub: (d) => `${d.count} बिल`, to: '/purchase-bill', valColor: C.text },
+    { icon: ReceiptText, color: '#f59e0b', tint: '#ffedd5', label: 'कुल खर्च', data: stats.today_expense, sub: (d) => `${d.count} खर्च`, to: '/expense', valColor: C.text },
+    { icon: TrendingUp, color: Number(stats.today_profit.amount) < 0 ? '#dc2626' : '#16a34a', tint: Number(stats.today_profit.amount) < 0 ? '#fee2e2' : '#dcfce7', label: 'कुल लाभ (अनुमानित)', data: stats.today_profit, sub: (d) => d.label || 'आज', to: '/reports', valColor: todayProfitColor },
   ]
 
   const monthRows = [
     { label: 'कुल बिक्री', value: month.total_sales, icon: ShoppingBag, color: C.greenInk, valColor: C.text },
     { label: 'कुल खरीद', value: month.total_purchase, icon: ShoppingCart, color: C.blue, valColor: C.blue },
     { label: 'कुल खर्च', value: month.total_expense, icon: Wallet, color: C.orange, valColor: C.orange },
-    { label: 'कुल लाभ (अनुमानित)', value: month.total_profit, icon: TrendingUp, color: C.greenInk, valColor: C.greenInk },
+    { label: 'कुल लाभ (अनुमानित)', value: month.total_profit, icon: TrendingUp, color: monthProfitColor, valColor: monthProfitColor },
   ]
 
   const pendingSales = reminders.pending_sales_bills || { count: 0, amount: 0 }
   const pendingPurchase = reminders.pending_purchase_bills || { count: 0, amount: 0 }
+  const alertCount = (pendingSales.count > 0 ? 1 : 0) + (pendingPurchase.count > 0 ? 1 : 0)
 
   const reminderRows = [
     {
       icon: FileWarning,
       title: `${pendingSales.count} बिक्री बिल भुगतान शेष हैं`,
       sub: `कुल राशि: ${formatINR(pendingSales.amount)}`,
+      to: '/receipt',
     },
     {
       icon: FileWarning,
       title: `${pendingPurchase.count} खरीद बिल भुगतान शेष हैं`,
       sub: `कुल राशि: ${formatINR(pendingPurchase.amount)}`,
+      to: '/payment',
     },
     {
       icon: ShieldCheck,
       title: `License ${licenseDateText} तक वैध है`,
       sub: 'समय पर नवीनीकरण करें',
+      to: '/settings',
     },
   ]
 
   return (
     <>
-      {/* ===== MOBILE (portrait) — prototype phone screen ===== */}
+      {/* ===== MOBILE (portrait) ===== */}
       <MobileDashboard
         mStats={mStats}
         activity={activity}
         monthRows={monthRows}
         salesVsPurchase={salesVsPurchase}
         reminderRows={reminderRows}
+        alertCount={alertCount}
         licenseDateText={licenseDateText}
         lastUpdated={lastUpdated}
         loading={loading}
+        syncing={syncing}
+        error={error}
+        onRefresh={() => fetchLiveDashboard({ silent: true })}
       />
 
       {/* ===== DESKTOP ===== */}
@@ -163,14 +211,37 @@ export default function Dashboard() {
               <h1 className="text-[26px] font-bold leading-tight" style={{ color: C.label }}>
                 स्वागत है, {ownerName}!
               </h1>
-              <p className="text-[13.5px] font-medium flex items-center gap-2 mt-1.5" style={{ color: C.text }}>
-                अंतिम अपडेट : {loading ? 'लोड हो रहा है...' : `आज, ${lastUpdated || 'अभी'}`}{' '}
+              <div className="text-[13.5px] font-medium flex items-center gap-2 mt-1.5" style={{ color: C.text }}>
+                <span>अंतिम अपडेट : {loading ? 'लोड हो रहा है...' : `आज, ${lastUpdated || 'अभी'}`}</span>
                 <Clock size={15} style={{ color: C.greenInk }} />
-              </p>
+                <button
+                  type="button"
+                  onClick={() => fetchLiveDashboard({ silent: true })}
+                  disabled={syncing || loading}
+                  className="ml-2 inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                  title="डेटा रिफ्रेश करें"
+                >
+                  <RefreshCw size={12} className={syncing ? 'animate-spin' : ''} />
+                  {syncing ? 'सिंक हो रहा है...' : 'रिफ्रेश'}
+                </button>
+              </div>
             </div>
           }
           subtitle=""
         >
+          {error && (
+            <div className="mb-5 flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+              <span>{error}</span>
+              <button
+                type="button"
+                onClick={() => fetchLiveDashboard({ silent: false })}
+                className="rounded-lg bg-red-600 px-3 py-1 text-xs font-semibold text-white hover:bg-red-700"
+              >
+                पुनः प्रयास करें
+              </button>
+            </div>
+          )}
+
           {/* ---------------- Stat cards ---------------- */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 lg:gap-7 mb-5 lg:mb-7">
             {statCards.map((s) => (
@@ -181,11 +252,13 @@ export default function Dashboard() {
                   </span>
                   <div className="min-w-0">
                     <p className="text-[14px] font-medium leading-snug" style={{ color: C.text }}>{s.label}</p>
-                    <p className="text-[24px] font-bold leading-snug whitespace-nowrap" style={{ color: C.text }}>{formatINR(s.data.amount)}</p>
+                    <p className="text-[24px] font-bold leading-snug whitespace-nowrap" style={{ color: s.valColor }}>
+                      {formatINR(s.data.amount)}
+                    </p>
                     <p className="text-[14px] font-medium leading-snug" style={{ color: C.text }}>{s.sub(s.data)}</p>
                   </div>
                 </div>
-                <Link to="/reports" className="mt-5 text-[13px] font-semibold inline-flex items-center" style={{ color: C.link }}>
+                <Link to={s.to} className="mt-5 text-[13px] font-semibold inline-flex items-center" style={{ color: C.link }}>
                   विवरण देखें <ChevronRight size={14} />
                 </Link>
               </div>
@@ -315,14 +388,14 @@ export default function Dashboard() {
                         <p style={{ color: C.text }}>{r.sub}</p>
                       </div>
                     </div>
-                    <Link to="/reports" className="font-semibold shrink-0 flex items-center" style={{ color: C.greenInk }}>
+                    <Link to={r.to} className="font-semibold shrink-0 flex items-center" style={{ color: C.greenInk }}>
                       देखें <ChevronRight size={14} />
                     </Link>
                   </li>
                 ))}
                 <li className="flex items-center gap-2.5 px-3 h-10" style={{ borderTop: `1px solid ${C.border}`, color: C.text }}>
                   <Timer size={17} className="shrink-0" style={{ color: C.muted }} />
-                  लाइव डेटा सिंक सक्रिय है
+                  लाइव सिंक सक्रिय है (हर 30 सेकंड में अपडेट)
                 </li>
               </ul>
             </div>
@@ -334,8 +407,7 @@ export default function Dashboard() {
 }
 
 /* =====================================================================
-   MOBILE DASHBOARD (phone, < lg) — duplicate of the prototype screen.
-   Header + bottom nav are fixed; everything else scrolls inside.
+   MOBILE DASHBOARD (phone, < lg)
    ===================================================================== */
 const M_GREEN = '#0b7a3e'
 
@@ -364,11 +436,16 @@ function MobileDashboard({
   monthRows,
   salesVsPurchase,
   reminderRows,
+  alertCount,
   licenseDateText,
   lastUpdated,
   loading,
+  syncing,
+  error,
+  onRefresh,
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
+  const navigate = useNavigate()
 
   return (
     <div className="lg:hidden fixed inset-0 z-50 mx-auto w-full max-w-[900px] bg-white flex flex-col overflow-hidden">
@@ -383,16 +460,31 @@ function MobileDashboard({
           </div>
           <p className="mt-0.5 text-[clamp(10px,3vw,13px)] font-bold leading-none whitespace-nowrap" style={{ color: C.label }}>आपके व्यापार का सच्चा साथी</p>
         </div>
-        <button type="button" aria-label="Notifications" className="relative w-10 h-10 flex items-center justify-end" style={{ color: C.label }}>
+        <button
+          type="button"
+          aria-label="Notifications"
+          onClick={() => navigate('/reports')}
+          className="relative w-10 h-10 flex items-center justify-end"
+          style={{ color: C.label }}
+        >
           <Bell size={25} />
-          <span className="absolute top-0.5 right-[-4px] min-w-[17px] h-[17px] px-1 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center">
-            {reminderRows.length}
-          </span>
+          {alertCount > 0 && (
+            <span className="absolute top-0.5 right-[-4px] min-w-[17px] h-[17px] px-1 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center">
+              {alertCount}
+            </span>
+          )}
         </button>
       </header>
 
       {/* ---------- Scrolling body ---------- */}
       <main className={`flex-1 overflow-y-auto px-[clamp(12px,4vw,28px)] pt-2 pb-5 ${hideScrollbar}`}>
+        {error && (
+          <div className="mb-3 flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+            <span>{error}</span>
+            <button type="button" onClick={onRefresh} className="font-bold underline">रिफ्रेश</button>
+          </div>
+        )}
+
         {/* License banner */}
         <div className="flex items-center gap-3 rounded-xl px-3 py-3" style={{ background: '#edf6ee', border: '1px solid #cfe3d2' }}>
           <ShieldCheck size={42} fill="#15803d" stroke="#ffffff" strokeWidth={1.8} className="shrink-0" />
@@ -400,32 +492,44 @@ function MobileDashboard({
             <p className="text-[clamp(14px,4vw,17px)] font-bold leading-snug" style={{ color: M_GREEN }}>License वैध है</p>
             <p className="text-[12px] font-medium leading-snug mt-0.5" style={{ color: C.text }}>वैधता दिनांक : {licenseDateText}</p>
           </div>
-          <button type="button" className="shrink-0 h-9 px-3 rounded-lg bg-white text-[12px] font-bold inline-flex items-center gap-0.5" style={{ border: `1px solid ${M_GREEN}`, color: M_GREEN }}>
+          <Link
+            to="/settings"
+            className="shrink-0 h-9 px-3 rounded-lg bg-white text-[12px] font-bold inline-flex items-center gap-0.5"
+            style={{ border: `1px solid ${M_GREEN}`, color: M_GREEN }}
+          >
             नवीनीकरण करें <ChevronRight size={14} />
-          </button>
+          </Link>
         </div>
 
         {/* Today's summary */}
-        <div className="flex items-baseline justify-between mt-5 mb-2.5">
+        <div className="flex items-center justify-between mt-5 mb-2.5">
           <h3 className="text-[14.5px] font-bold" style={{ color: C.label }}>
             आज का सारांश <span className="font-medium text-[12px]">(संक्षेप में)</span>
           </h3>
-          <span className="text-[10.5px] font-medium" style={{ color: C.muted }}>
+          <button
+            type="button"
+            onClick={onRefresh}
+            className="inline-flex items-center gap-1 text-[10.5px] font-medium"
+            style={{ color: C.muted }}
+          >
+            <RefreshCw size={11} className={syncing ? 'animate-spin' : ''} />
             अंतिम अपडेट : {loading ? '...' : `आज, ${lastUpdated || 'अभी'}`}
-          </span>
+          </button>
         </div>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           {mStats.map((s) => (
-            <div key={s.label} className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 rounded-xl bg-white px-3 py-3" style={cardStyle}>
+            <Link key={s.label} to={s.to} className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 rounded-xl bg-white px-3 py-3" style={cardStyle}>
               <span className="w-[clamp(36px,10.5vw,48px)] h-[clamp(36px,10.5vw,48px)] shrink-0 rounded-xl flex items-center justify-center" style={{ background: s.tint, color: s.color }}>
                 <s.icon size={24} />
               </span>
               <div className="min-w-[84px] flex-1">
                 <p className="text-[clamp(11px,3vw,13px)] font-semibold leading-tight" style={{ color: C.text }}>{s.label}</p>
-                <p className="text-[clamp(17px,5vw,22px)] font-bold leading-snug whitespace-nowrap" style={{ color: C.text }}>{formatINR(s.data.amount)}</p>
+                <p className="text-[clamp(17px,5vw,22px)] font-bold leading-snug whitespace-nowrap" style={{ color: s.valColor }}>
+                  {formatINR(s.data.amount)}
+                </p>
                 <p className="text-[11px] font-medium leading-tight" style={{ color: C.muted }}>{s.sub(s.data)}</p>
               </div>
-            </div>
+            </Link>
           ))}
         </div>
 
@@ -527,7 +631,7 @@ function MobileDashboard({
                     <p className="leading-snug" style={{ color: C.muted }}>{r.sub}</p>
                   </div>
                 </div>
-                <Link to="/reports" className="font-semibold shrink-0 flex items-center" style={{ color: M_GREEN }}>
+                <Link to={r.to} className="font-semibold shrink-0 flex items-center" style={{ color: M_GREEN }}>
                   देखें <ChevronRight size={14} />
                 </Link>
               </li>
