@@ -1,0 +1,62 @@
+import { apiRequest } from './client'
+
+export const udyogApi = {
+  // Auth
+  login: (payload) => apiRequest('/auth/login', { method: 'POST', body: payload }),
+  register: (payload) => apiRequest('/auth/register', { method: 'POST', body: payload }),
+
+  // Company (SCR-002 & SCR-014)
+  getCompany: () => apiRequest('/company/me'),
+  getSetupStatus: () => apiRequest('/company/setup-status'),
+  completeSetup: (payload) => apiRequest('/company/setup', { method: 'PUT', body: payload }),
+  updateCompany: (payload) => apiRequest('/company', { method: 'PUT', body: payload }),
+
+  // Accounts (Cash & Bank)
+  listAccounts: () => apiRequest('/accounts'),
+  createAccount: (payload) => apiRequest('/accounts', { method: 'POST', body: payload }),
+
+  // Dashboard (SCR-003)
+  getDashboard: () => apiRequest('/dashboard'),
+
+  // Products (SCR-006)
+  listProducts: (params) => apiRequest('/products', { params }),
+  createProduct: (payload) => apiRequest('/products', { method: 'POST', body: payload }),
+  updateProduct: (id, payload) => apiRequest(`/products/${id}`, { method: 'PUT', body: payload }),
+  deleteProduct: (id) => apiRequest(`/products/${id}`, { method: 'DELETE' }),
+
+  // Parties (SCR-007)
+  listParties: (params) => apiRequest('/parties', { params }),
+  createParty: (payload) => apiRequest('/parties', { method: 'POST', body: payload }),
+  updateParty: (id, payload) => apiRequest(`/parties/${id}`, { method: 'PUT', body: payload }),
+  deleteParty: (id) => apiRequest(`/parties/${id}`, { method: 'DELETE' }),
+
+  // Sales & Purchase Bills (SCR-004 / 004A / 005 / 005A)
+  listSalesBills: () => apiRequest('/sales-bills'),
+  lookupSalesBill: (billNo) => apiRequest(`/sales-bills/lookup/${encodeURIComponent(billNo)}`),
+  createSalesBill: (payload) => apiRequest('/sales-bills', { method: 'POST', body: payload }),
+  createSalesReturn: (payload) => apiRequest('/sales-bills/returns', { method: 'POST', body: payload }),
+
+  listPurchaseBills: () => apiRequest('/purchase-bills'),
+  lookupPurchaseBill: (billNo) => apiRequest(`/purchase-bills/lookup/${encodeURIComponent(billNo)}`),
+  createPurchaseBill: (payload) => apiRequest('/purchase-bills', { method: 'POST', body: payload }),
+  createPurchaseReturn: (payload) => apiRequest('/purchase-bills/returns', { method: 'POST', body: payload }),
+
+  // Money In / Out / Transfer (SCR-008 / 009 / 010 / 011)
+  listExpenses: () => apiRequest('/expenses'),
+  createExpense: (payload) => apiRequest('/expenses', { method: 'POST', body: payload }),
+
+  listReceipts: () => apiRequest('/receipts'),
+  createReceipt: (payload) => apiRequest('/receipts', { method: 'POST', body: payload }),
+
+  listPayments: () => apiRequest('/payments'),
+  createPayment: (payload) => apiRequest('/payments', { method: 'POST', body: payload }),
+
+  listTransfers: () => apiRequest('/transfers'),
+  createTransfer: (payload) => apiRequest('/transfers', { method: 'POST', body: payload }),
+
+  // Stock, Reports, Support (SCR-012 / 013 / 015)
+  getStockSummary: (params) => apiRequest('/stock/summary', { params }),
+  getReportsOverview: (params) => apiRequest('/reports/overview', { params }),
+  listTickets: () => apiRequest('/support'),
+  createTicket: (payload) => apiRequest('/support', { method: 'POST', body: payload }),
+}

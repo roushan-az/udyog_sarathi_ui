@@ -1,44 +1,39 @@
-import axios from 'axios'
+const BASE_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000/api'
 
-// Base URL resolves to the Vite dev proxy (/api -> http://localhost:8000) in development,
-// and to VITE_API_URL in production builds.
-const baseURL = import.meta.env.VITE_API_URL || '/api'
+export const getToken = () => localStorage.getItem('udyog_token')
+export const setToken = (token) => localStorage.setItem('udyog_token', token)
+export const clearToken = () => localStorage.removeItem('udyog_token')
 
-const api = axios.create({
-  baseURL,
-  timeout: 15000,
-  headers: { 'Content-Type': 'application/json' },
-})
-
-api.interceptors.request.use((config) => {
-  const token = localStorage.getItem('us_token')
-  if (token) config.headers.Authorization = `Bearer ${token}`
-  return config
-})
-
-api.interceptors.response.use(
-  (res) => res,
-  (err) => {
-    // Centralised error handling; UI pages surface these via pushToast.
-    return Promise.reject(err)
+export async function apiRequest(path, { method = 'GET', body, params } = {}) {
+  let url = `${BASE_URL}${path}`
+  if (params) {
+    const qs = new URLSearchParams(
+      Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '')
+    ).toString()
+    if (qs) url += `?${qs}`
   }
-)
 
-export default api
+  const headers = { 'Content-Type': 'application/json' }
+  const token = getToken()
+  if (token) headers.Authorization = `Bearer ${token}`
 
-// --- Endpoint helpers (implemented once the FastAPI backend is wired in the next step) ---
-export const endpoints = {
-  dashboard: '/dashboard',
-  products: '/products',
-  parties: '/parties',
-  salesBills: '/sales-bills',
-  purchaseBills: '/purchase-bills',
-  expenses: '/expenses',
-  receipts: '/receipts',
-  payments: '/payments',
-  cashBankTransfers: '/cash-bank-transfers',
-  stockSummary: '/stock-summary',
-  reports: '/reports',
-  settings: '/settings',
-  auth: { login: '/auth/login', register: '/auth/register', me: '/auth/me' },
+  const res = await fetch(url, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  })
+
+  if (res.status === 401) {
+    clearToken()
+  }
+
+  const data = await res.json().catch(() => null)
+
+  if (!res.ok) {
+    const firstValidationErr = Array.isArray(data?.errors) ? data.errors[0]?.msg : null
+    const message = firstValidationErr || data?.detail || `Request failed (${res.status})`
+    throw new Error(message)
+  }
+
+  return data
 }
