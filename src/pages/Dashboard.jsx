@@ -1,21 +1,22 @@
-import React, { useState } from 'react'
-import { Link } from 'react-router-dom'
+import React, { useCallback, useEffect, useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
 import {
   ShoppingBag, ShoppingCart, Wallet, TrendingUp, ChevronRight, Clock,
   Download, UserCheck, BarChart3, FileText, Banknote, FileWarning, ShieldCheck, Timer, ReceiptText,
-  Menu, Bell, Home, Users, X, Settings,
+  Menu, Bell, Home, Users, X, Settings, RefreshCw,
 } from 'lucide-react'
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts'
 import Layout from '../components/layout/Layout'
 import Logo from '../components/common/Logo'
 import { useApp } from '../context/AppContext'
-import { dashboardStats, todayActivity, monthSummary, salesVsPurchase } from '../data/mockData'
+import { udyogApi } from '../api/udyogApi'
 import { formatINR } from '../utils/format'
 
 /* ---------- Design tokens (same family as the other SCR pages) ---------- */
 const C = {
   green: '#14612e',
   greenInk: '#15803d',
+  red: '#dc2626',
   blue: '#2563eb',
   link: '#1d4ed8',
   orange: '#f59e0b',
@@ -25,15 +26,6 @@ const C = {
   muted: '#6b7280',
   border: '#e5e8ed',
 }
-
-/* ---------- static config (matches prototype) ---------- */
-
-const statCards = [
-  { icon: ShoppingBag, bg: '#16a34a', label: 'कुल बिक्री (आज)', data: dashboardStats.todaySales, sub: (d) => `${d.count} बिल` },
-  { icon: ShoppingCart, bg: '#2563eb', label: 'कुल खरीद (आज)', data: dashboardStats.todayPurchase, sub: (d) => `${d.count} बिल` },
-  { icon: Wallet, bg: '#f59e0b', label: 'कुल खर्च (आज)', data: dashboardStats.todayExpense, sub: (d) => `${d.count} खर्च` },
-  { icon: TrendingUp, bg: '#16a34a', label: 'कुल लाभ (अनुमानित)', data: dashboardStats.todayProfit, sub: (d) => d.label },
-]
 
 const quickActions = [
   { label: 'बिक्री करें', icon: ShoppingBag, color: C.greenInk, to: '/sales-bill' },
@@ -52,201 +44,372 @@ const TYPE_STYLE = {
   sky: { icon: Banknote, color: C.indigo },
 }
 
-const monthRows = [
-  { label: 'कुल बिक्री', value: monthSummary.totalSales, icon: ShoppingBag, color: C.greenInk, valColor: C.text },
-  { label: 'कुल खरीद', value: monthSummary.totalPurchase, icon: ShoppingCart, color: C.blue, valColor: C.blue },
-  { label: 'कुल खर्च', value: monthSummary.totalExpense, icon: Wallet, color: C.orange, valColor: C.orange },
-  { label: 'कुल लाभ (अनुमानित)', value: monthSummary.totalProfit, icon: TrendingUp, color: C.greenInk, valColor: C.greenInk },
-]
-
-const reminderRows = [
-  { icon: FileWarning, title: '3 बिल भुगतान शेष हैं', sub: 'कुल राशि: ₹ 15,750' },
-  { icon: FileWarning, title: '2 खरीद बिल भुगतान शेष हैं', sub: 'कुल राशि: ₹ 22,300' },
-  { icon: ShieldCheck, title: 'License 17 मई 2025 तक वैध है', sub: 'समय पर नवीनीकरण करें' },
-]
-
 const card = 'bg-white rounded-xl'
 const cardStyle = { border: `1px solid ${C.border}`, boxShadow: '0 1px 2px rgba(16,24,40,0.04)' }
 
+const SYNC_INTERVAL_MS = 30000 // Auto-sync every 30 seconds
+
+function formatDateHI(isoDate) {
+  if (!isoDate) return 'सक्रिय'
+  const d = new Date(isoDate)
+  if (Number.isNaN(d.getTime())) return isoDate
+  return d.toLocaleDateString('hi-IN', { day: 'numeric', month: 'long', year: 'numeric' })
+}
+
 export default function Dashboard() {
-  const { company } = useApp()
+  const { company, setCompany } = useApp()
+  const [data, setData] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [syncing, setSyncing] = useState(false)
+  const [error, setError] = useState('')
+  const [lastUpdated, setLastUpdated] = useState('')
+
+  const fetchLiveDashboard = useCallback(async ({ silent = false } = {}) => {
+    if (silent) {
+      setSyncing(true)
+    } else {
+      setLoading(true)
+    }
+    setError('')
+
+    try {
+      const [dashRes, compRes] = await Promise.all([
+        udyogApi.getDashboard(),
+        !company?.owner_name ? udyogApi.getCompany().catch(() => null) : Promise.resolve(null),
+      ])
+      setData(dashRes)
+      if (compRes && setCompany) {
+        setCompany(compRes)
+      }
+      setLastUpdated(
+        new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true })
+      )
+    } catch (err) {
+      setError(err.message || 'डैशबोर्ड डेटा लोड नहीं हो सका।')
+    } finally {
+      setLoading(false)
+      setSyncing(false)
+    }
+  }, [company?.owner_name, setCompany])
+
+  // Initial load + 30s live polling + refresh when tab regains focus
+  useEffect(() => {
+    fetchLiveDashboard({ silent: false })
+
+    const intervalId = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchLiveDashboard({ silent: true })
+      }
+    }, SYNC_INTERVAL_MS)
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        fetchLiveDashboard({ silent: true })
+      }
+    }
+
+    document.addEventListener('visibilitychange', handleVisibility)
+    return () => {
+      clearInterval(intervalId)
+      document.removeEventListener('visibilitychange', handleVisibility)
+    }
+  }, [fetchLiveDashboard])
+
+  const stats = data?.today_stats || {
+    today_sales: { amount: 0, count: 0 },
+    today_purchase: { amount: 0, count: 0 },
+    today_expense: { amount: 0, count: 0 },
+    today_profit: { amount: 0, label: 'आज' },
+  }
+
+  const month = data?.month_summary || {
+    total_sales: 0,
+    total_purchase: 0,
+    total_expense: 0,
+    total_profit: 0,
+  }
+
+  const activity = data?.today_activity || []
+  const salesVsPurchase = data?.sales_vs_purchase || []
+  const reminders = data?.reminders || {}
+
+  const ownerName = company?.owner_name || company?.ownerName || 'व्यापारी'
+  const licenseDateText = formatDateHI(reminders.license_valid_until || company?.license_valid_until)
+
+  const todayProfitColor = Number(stats.today_profit.amount) < 0 ? C.red : C.text
+  const monthProfitColor = Number(month.total_profit) < 0 ? C.red : C.greenInk
+
+  const statCards = [
+    { icon: ShoppingBag, bg: '#16a34a', label: 'कुल बिक्री (आज)', data: stats.today_sales, sub: (d) => `${d.count} बिल`, to: '/sales-bill', valColor: C.text },
+    { icon: ShoppingCart, bg: '#2563eb', label: 'कुल खरीद (आज)', data: stats.today_purchase, sub: (d) => `${d.count} बिल`, to: '/purchase-bill', valColor: C.text },
+    { icon: Wallet, bg: '#f59e0b', label: 'कुल खर्च (आज)', data: stats.today_expense, sub: (d) => `${d.count} खर्च`, to: '/expense', valColor: C.text },
+    { icon: TrendingUp, bg: Number(stats.today_profit.amount) < 0 ? '#dc2626' : '#16a34a', label: 'कुल लाभ (अनुमानित)', data: stats.today_profit, sub: (d) => d.label || 'आज', to: '/reports', valColor: todayProfitColor },
+  ]
+
+  const mStats = [
+    { icon: ShoppingBag, color: '#16a34a', tint: '#dcfce7', label: 'कुल बिक्री', data: stats.today_sales, sub: (d) => `${d.count} बिल`, to: '/sales-bill', valColor: C.text },
+    { icon: ShoppingCart, color: '#2563eb', tint: '#dbeafe', label: 'कुल खरीद', data: stats.today_purchase, sub: (d) => `${d.count} बिल`, to: '/purchase-bill', valColor: C.text },
+    { icon: ReceiptText, color: '#f59e0b', tint: '#ffedd5', label: 'कुल खर्च', data: stats.today_expense, sub: (d) => `${d.count} खर्च`, to: '/expense', valColor: C.text },
+    { icon: TrendingUp, color: Number(stats.today_profit.amount) < 0 ? '#dc2626' : '#16a34a', tint: Number(stats.today_profit.amount) < 0 ? '#fee2e2' : '#dcfce7', label: 'कुल लाभ (अनुमानित)', data: stats.today_profit, sub: (d) => d.label || 'आज', to: '/reports', valColor: todayProfitColor },
+  ]
+
+  const monthRows = [
+    { label: 'कुल बिक्री', value: month.total_sales, icon: ShoppingBag, color: C.greenInk, valColor: C.text },
+    { label: 'कुल खरीद', value: month.total_purchase, icon: ShoppingCart, color: C.blue, valColor: C.blue },
+    { label: 'कुल खर्च', value: month.total_expense, icon: Wallet, color: C.orange, valColor: C.orange },
+    { label: 'कुल लाभ (अनुमानित)', value: month.total_profit, icon: TrendingUp, color: monthProfitColor, valColor: monthProfitColor },
+  ]
+
+  const pendingSales = reminders.pending_sales_bills || { count: 0, amount: 0 }
+  const pendingPurchase = reminders.pending_purchase_bills || { count: 0, amount: 0 }
+  const alertCount = (pendingSales.count > 0 ? 1 : 0) + (pendingPurchase.count > 0 ? 1 : 0)
+
+  const reminderRows = [
+    {
+      icon: FileWarning,
+      title: `${pendingSales.count} बिक्री बिल भुगतान शेष हैं`,
+      sub: `कुल राशि: ${formatINR(pendingSales.amount)}`,
+      to: '/receipt',
+    },
+    {
+      icon: FileWarning,
+      title: `${pendingPurchase.count} खरीद बिल भुगतान शेष हैं`,
+      sub: `कुल राशि: ${formatINR(pendingPurchase.amount)}`,
+      to: '/payment',
+    },
+    {
+      icon: ShieldCheck,
+      title: `License ${licenseDateText} तक वैध है`,
+      sub: 'समय पर नवीनीकरण करें',
+      to: '/settings',
+    },
+  ]
 
   return (
     <>
-    {/* ===== MOBILE (portrait) — prototype phone screen ===== */}
-    <MobileDashboard company={company} />
+      {/* ===== MOBILE (portrait) ===== */}
+      <MobileDashboard
+        mStats={mStats}
+        activity={activity}
+        monthRows={monthRows}
+        salesVsPurchase={salesVsPurchase}
+        reminderRows={reminderRows}
+        alertCount={alertCount}
+        licenseDateText={licenseDateText}
+        lastUpdated={lastUpdated}
+        loading={loading}
+        syncing={syncing}
+        error={error}
+        onRefresh={() => fetchLiveDashboard({ silent: true })}
+      />
 
-    {/* ===== DESKTOP — unchanged ===== */}
-    <div className="hidden lg:block">
-    <Layout
-      title={
-        <div>
-          <h1 className="text-[26px] font-bold leading-tight" style={{ color: C.label }}>
-            स्वागत है, {company.ownerName}!
-          </h1>
-          <p className="text-[13.5px] font-medium flex items-center gap-2 mt-1.5" style={{ color: C.text }}>
-            अंतिम अपडेट : आज, 03:00 PM <Clock size={15} style={{ color: C.greenInk }} />
-          </p>
-        </div>
-      }
-      subtitle=""
-    >
-      {/* ---------------- Stat cards ---------------- */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 lg:gap-7 mb-5 lg:mb-7">
-        {statCards.map((s) => (
-          <div key={s.label} className={`${card} px-5 lg:px-6 py-5 lg:py-6`} style={cardStyle}>
-            <div className="flex items-center gap-4">
-              <span className="w-14 h-14 shrink-0 rounded-full text-white flex items-center justify-center" style={{ background: s.bg }}>
-                <s.icon size={26} />
-              </span>
-              <div className="min-w-0">
-                <p className="text-[14px] font-medium leading-snug" style={{ color: C.text }}>{s.label}</p>
-                <p className="text-[24px] font-bold leading-snug whitespace-nowrap" style={{ color: C.text }}>{formatINR(s.data.amount)}</p>
-                <p className="text-[14px] font-medium leading-snug" style={{ color: C.text }}>{s.sub(s.data)}</p>
+      {/* ===== DESKTOP ===== */}
+      <div className="hidden lg:block">
+        <Layout
+          title={
+            <div>
+              <h1 className="text-[26px] font-bold leading-tight" style={{ color: C.label }}>
+                स्वागत है, {ownerName}!
+              </h1>
+              <div className="text-[13.5px] font-medium flex items-center gap-2 mt-1.5" style={{ color: C.text }}>
+                <span>अंतिम अपडेट : {loading ? 'लोड हो रहा है...' : `आज, ${lastUpdated || 'अभी'}`}</span>
+                <Clock size={15} style={{ color: C.greenInk }} />
+                <button
+                  type="button"
+                  onClick={() => fetchLiveDashboard({ silent: true })}
+                  disabled={syncing || loading}
+                  className="ml-2 inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                  title="डेटा रिफ्रेश करें"
+                >
+                  <RefreshCw size={12} className={syncing ? 'animate-spin' : ''} />
+                  {syncing ? 'सिंक हो रहा है...' : 'रिफ्रेश'}
+                </button>
               </div>
             </div>
-            <Link to="/reports" className="mt-5 text-[13px] font-semibold inline-flex items-center" style={{ color: C.link }}>
-              विवरण देखें <ChevronRight size={14} />
-            </Link>
-          </div>
-        ))}
-      </div>
-
-      {/* ---------------- Activity + Quick actions ---------------- */}
-      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.375fr)_minmax(0,1fr)] gap-5 lg:gap-7 mb-5 lg:mb-[18px]">
-        <div className={`${card} px-5 pt-4 pb-5`} style={cardStyle}>
-          <div className="flex items-center justify-between mb-3">
-            <h3 className="text-[15px] font-bold" style={{ color: C.label }}>आज की गतिविधि</h3>
-            <Link to="/reports" className="text-[13px] font-semibold flex items-center" style={{ color: C.link }}>
-              सभी देखें <ChevronRight size={14} />
-            </Link>
-          </div>
-          <div className="scroll-x">
-            <table className="w-full min-w-[480px] text-[12.5px] border-collapse" style={{ border: `1px solid ${C.border}` }}>
-              <thead>
-                <tr style={{ background: '#f8fafc', color: C.text }}>
-                  {['प्रकार', 'विवरण', 'क्रमांक', 'राशि', 'समय'].map((h) => (
-                    <th key={h} className="text-center font-semibold h-9 px-3" style={{ border: `1px solid ${C.border}` }}>{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {todayActivity.map((a) => {
-                  const t = TYPE_STYLE[a.color] || TYPE_STYLE.blue
-                  return (
-                    <tr key={a.ref} style={{ color: C.text }}>
-                      <td className="h-[43px] px-3" style={{ border: `1px solid ${C.border}` }}>
-                        <span className="flex items-center gap-2 font-medium" style={{ color: t.color }}><t.icon size={15} />{a.type}</span>
-                      </td>
-                      <td className="px-3" style={{ border: `1px solid ${C.border}` }}>{a.desc}</td>
-                      <td className="px-3 text-center" style={{ border: `1px solid ${C.border}` }}>{a.ref}</td>
-                      <td className="px-3 text-center" style={{ border: `1px solid ${C.border}` }}>{formatINR(a.amount)}</td>
-                      <td className="px-3 text-center" style={{ border: `1px solid ${C.border}` }}>{a.time}</td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <div className={`${card} px-5 pt-4 pb-5`} style={cardStyle}>
-          <h3 className="text-[15px] font-bold mb-3.5" style={{ color: C.label }}>त्वरित कार्य (Quick Actions)</h3>
-          <div className="grid grid-cols-3 gap-3.5">
-            {quickActions.map((a) => (
-              <Link
-                key={a.label}
-                to={a.to}
-                className="flex flex-col items-center justify-center gap-2.5 h-[94px] px-1 rounded-lg bg-white hover:bg-slate-50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-green-600"
-                style={{ border: `1px solid ${C.border}`, boxShadow: '0 1px 2px rgba(16,24,40,0.05)' }}
+          }
+          subtitle=""
+        >
+          {error && (
+            <div className="mb-5 flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+              <span>{error}</span>
+              <button
+                type="button"
+                onClick={() => fetchLiveDashboard({ silent: false })}
+                className="rounded-lg bg-red-600 px-3 py-1 text-xs font-semibold text-white hover:bg-red-700"
               >
-                <a.icon size={28} style={{ color: a.color }} />
-                <span className="text-[12.5px] font-medium text-center leading-tight" style={{ color: C.text }}>{a.label}</span>
-              </Link>
-            ))}
-          </div>
-        </div>
-      </div>
+                पुनः प्रयास करें
+              </button>
+            </div>
+          )}
 
-      {/* ---------------- Month summary | chart | reminders ---------------- */}
-      <div className="grid grid-cols-1 lg:grid-cols-[301fr_376fr_499fr] gap-5 lg:gap-[18px]">
-        <div className={`${card} px-4 pt-4 pb-5`} style={cardStyle}>
-          <h3 className="text-[15px] font-bold mb-3" style={{ color: C.label }}>
-            माह का सारांश <span className="font-normal text-[12.5px]" style={{ color: C.text }}>(वर्तमान माह)</span>
-          </h3>
-          <ul className="rounded-lg text-[12.5px]" style={{ background: '#f8fafc' }}>
-            {monthRows.map((r, i) => (
-              <li key={r.label} className="flex items-center justify-between px-3 h-11"
-                style={i ? { borderTop: `1px solid ${C.border}` } : undefined}>
-                <span className="flex items-center gap-2" style={{ color: C.text }}><r.icon size={15} style={{ color: r.color }} />{r.label}</span>
-                <span className="font-bold text-[14px]" style={{ color: r.valColor }}>{formatINR(r.value)}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-
-        <div className={`${card} px-4 pt-4 pb-3`} style={cardStyle}>
-          <h3 className="text-[15px] font-bold mb-1" style={{ color: C.label }}>
-            बिक्री बनाम खरीद <span className="font-normal text-[12.5px]" style={{ color: C.text }}>(ग्राफ)</span>
-          </h3>
-          <div className="h-[176px]">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={salesVsPurchase} margin={{ left: -6, right: 4, top: 4 }} barGap={2}>
-                <CartesianGrid strokeDasharray="0" stroke="#eef1f6" vertical={false} />
-                <XAxis dataKey="date" tick={{ fontSize: 11, fill: C.text }} axisLine={false} tickLine={false} />
-                <YAxis tick={{ fontSize: 11, fill: C.text }} axisLine={false} tickLine={false} tickFormatter={(v) => (v === 0 ? '0' : `${v / 1000}K`)} />
-                <Tooltip formatter={(v) => formatINR(v)} />
-                <Legend verticalAlign="top" align="right" iconType="square" iconSize={10} wrapperStyle={{ fontSize: 12, paddingBottom: 4 }} />
-                <Bar dataKey="sales" name="बिक्री" fill="#16a34a" />
-                <Bar dataKey="purchase" name="खरीद" fill="#2563eb" />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-
-        <div className={`${card} px-4 pt-4 pb-5`} style={cardStyle}>
-          <h3 className="text-[15px] font-bold mb-3" style={{ color: C.label }}>महत्वपूर्ण रिमाइंडर</h3>
-          <ul className="rounded-lg text-[12.5px]" style={{ border: `1px solid ${C.border}` }}>
-            {reminderRows.map((r, i) => (
-              <li key={r.title} className="flex items-center justify-between gap-2 px-3 py-2"
-                style={i ? { borderTop: `1px solid ${C.border}` } : undefined}>
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <r.icon size={17} className="shrink-0" style={{ color: C.muted }} />
+          {/* ---------------- Stat cards ---------------- */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 lg:gap-7 mb-5 lg:mb-7">
+            {statCards.map((s) => (
+              <div key={s.label} className={`${card} px-5 lg:px-6 py-5 lg:py-6`} style={cardStyle}>
+                <div className="flex items-center gap-4">
+                  <span className="w-14 h-14 shrink-0 rounded-full text-white flex items-center justify-center" style={{ background: s.bg }}>
+                    <s.icon size={26} />
+                  </span>
                   <div className="min-w-0">
-                    <p className="font-medium" style={{ color: C.text }}>{r.title}</p>
-                    <p style={{ color: C.text }}>{r.sub}</p>
+                    <p className="text-[14px] font-medium leading-snug" style={{ color: C.text }}>{s.label}</p>
+                    <p className="text-[24px] font-bold leading-snug whitespace-nowrap" style={{ color: s.valColor }}>
+                      {formatINR(s.data.amount)}
+                    </p>
+                    <p className="text-[14px] font-medium leading-snug" style={{ color: C.text }}>{s.sub(s.data)}</p>
                   </div>
                 </div>
-                <Link to="/reports" className="font-semibold shrink-0 flex items-center" style={{ color: C.greenInk }}>
-                  देखें <ChevronRight size={14} />
+                <Link to={s.to} className="mt-5 text-[13px] font-semibold inline-flex items-center" style={{ color: C.link }}>
+                  विवरण देखें <ChevronRight size={14} />
                 </Link>
-              </li>
+              </div>
             ))}
-            <li className="flex items-center gap-2.5 px-3 h-10" style={{ borderTop: `1px solid ${C.border}`, color: C.text }}>
-              <Timer size={17} className="shrink-0" style={{ color: C.muted }} />
-              कुल अवधि : लगभग 6 सेकंड (लोडिंग के बाद)
-            </li>
-          </ul>
-        </div>
+          </div>
+
+          {/* ---------------- Activity + Quick actions ---------------- */}
+          <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.375fr)_minmax(0,1fr)] gap-5 lg:gap-7 mb-5 lg:mb-[18px]">
+            <div className={`${card} px-5 pt-4 pb-5`} style={cardStyle}>
+              <div className="flex items-center justify-between mb-3">
+                <h3 className="text-[15px] font-bold" style={{ color: C.label }}>आज की गतिविधि</h3>
+                <Link to="/reports" className="text-[13px] font-semibold flex items-center" style={{ color: C.link }}>
+                  सभी देखें <ChevronRight size={14} />
+                </Link>
+              </div>
+              <div className="scroll-x">
+                <table className="w-full min-w-[480px] text-[12.5px] border-collapse" style={{ border: `1px solid ${C.border}` }}>
+                  <thead>
+                    <tr style={{ background: '#f8fafc', color: C.text }}>
+                      {['प्रकार', 'विवरण', 'क्रमांक', 'राशि', 'समय'].map((h) => (
+                        <th key={h} className="text-center font-semibold h-9 px-3" style={{ border: `1px solid ${C.border}` }}>{h}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {activity.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="h-24 text-center text-slate-400">
+                          {loading ? 'लोड हो रहा है...' : 'आज कोई गतिविधि दर्ज नहीं की गई है।'}
+                        </td>
+                      </tr>
+                    ) : (
+                      activity.map((a, idx) => {
+                        const t = TYPE_STYLE[a.color] || TYPE_STYLE.blue
+                        return (
+                          <tr key={`${a.ref}-${idx}`} style={{ color: C.text }}>
+                            <td className="h-[43px] px-3" style={{ border: `1px solid ${C.border}` }}>
+                              <span className="flex items-center gap-2 font-medium" style={{ color: t.color }}>
+                                <t.icon size={15} />{a.type}
+                              </span>
+                            </td>
+                            <td className="px-3" style={{ border: `1px solid ${C.border}` }}>{a.desc}</td>
+                            <td className="px-3 text-center" style={{ border: `1px solid ${C.border}` }}>{a.ref}</td>
+                            <td className="px-3 text-center" style={{ border: `1px solid ${C.border}` }}>{formatINR(a.amount)}</td>
+                            <td className="px-3 text-center" style={{ border: `1px solid ${C.border}` }}>{a.time || 'आज'}</td>
+                          </tr>
+                        )
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className={`${card} px-5 pt-4 pb-5`} style={cardStyle}>
+              <h3 className="text-[15px] font-bold mb-3.5" style={{ color: C.label }}>त्वरित कार्य (Quick Actions)</h3>
+              <div className="grid grid-cols-3 gap-3.5">
+                {quickActions.map((a) => (
+                  <Link
+                    key={a.label}
+                    to={a.to}
+                    className="flex flex-col items-center justify-center gap-2.5 h-[94px] px-1 rounded-lg bg-white hover:bg-slate-50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-green-600"
+                    style={{ border: `1px solid ${C.border}`, boxShadow: '0 1px 2px rgba(16,24,40,0.05)' }}
+                  >
+                    <a.icon size={28} style={{ color: a.color }} />
+                    <span className="text-[12.5px] font-medium text-center leading-tight" style={{ color: C.text }}>{a.label}</span>
+                  </Link>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* ---------------- Month summary | chart | reminders ---------------- */}
+          <div className="grid grid-cols-1 lg:grid-cols-[301fr_376fr_499fr] gap-5 lg:gap-[18px]">
+            <div className={`${card} px-4 pt-4 pb-5`} style={cardStyle}>
+              <h3 className="text-[15px] font-bold mb-3" style={{ color: C.label }}>
+                माह का सारांश <span className="font-normal text-[12.5px]" style={{ color: C.text }}>(वर्तमान माह)</span>
+              </h3>
+              <ul className="rounded-lg text-[12.5px]" style={{ background: '#f8fafc' }}>
+                {monthRows.map((r, i) => (
+                  <li key={r.label} className="flex items-center justify-between px-3 h-11"
+                    style={i ? { borderTop: `1px solid ${C.border}` } : undefined}>
+                    <span className="flex items-center gap-2" style={{ color: C.text }}>
+                      <r.icon size={15} style={{ color: r.color }} />{r.label}
+                    </span>
+                    <span className="font-bold text-[14px]" style={{ color: r.valColor }}>{formatINR(r.value)}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div className={`${card} px-4 pt-4 pb-3`} style={cardStyle}>
+              <h3 className="text-[15px] font-bold mb-1" style={{ color: C.label }}>
+                बिक्री बनाम खरीद <span className="font-normal text-[12.5px]" style={{ color: C.text }}>(ग्राफ)</span>
+              </h3>
+              <div className="h-[176px]">
+                {salesVsPurchase.length === 0 ? (
+                  <div className="h-full flex items-center justify-center text-xs text-slate-400">
+                    {loading ? 'लोड हो रहा है...' : 'ग्राफ़ के लिए अभी पर्याप्त डेटा नहीं है।'}
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={salesVsPurchase} margin={{ left: -6, right: 4, top: 4 }} barGap={2}>
+                      <CartesianGrid strokeDasharray="0" stroke="#eef1f6" vertical={false} />
+                      <XAxis dataKey="date" tick={{ fontSize: 11, fill: C.text }} axisLine={false} tickLine={false} />
+                      <YAxis tick={{ fontSize: 11, fill: C.text }} axisLine={false} tickLine={false} tickFormatter={(v) => (v === 0 ? '0' : `${v / 1000}K`)} />
+                      <Tooltip formatter={(v) => formatINR(v)} />
+                      <Legend verticalAlign="top" align="right" iconType="square" iconSize={10} wrapperStyle={{ fontSize: 12, paddingBottom: 4 }} />
+                      <Bar dataKey="sales" name="बिक्री" fill="#16a34a" />
+                      <Bar dataKey="purchase" name="खरीद" fill="#2563eb" />
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
+              </div>
+            </div>
+
+            <div className={`${card} px-4 pt-4 pb-5`} style={cardStyle}>
+              <h3 className="text-[15px] font-bold mb-3" style={{ color: C.label }}>महत्वपूर्ण रिमाइंडर</h3>
+              <ul className="rounded-lg text-[12.5px]" style={{ border: `1px solid ${C.border}` }}>
+                {reminderRows.map((r, i) => (
+                  <li key={r.title} className="flex items-center justify-between gap-2 px-3 py-2"
+                    style={i ? { borderTop: `1px solid ${C.border}` } : undefined}>
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <r.icon size={17} className="shrink-0" style={{ color: C.muted }} />
+                      <div className="min-w-0">
+                        <p className="font-medium" style={{ color: C.text }}>{r.title}</p>
+                        <p style={{ color: C.text }}>{r.sub}</p>
+                      </div>
+                    </div>
+                    <Link to={r.to} className="font-semibold shrink-0 flex items-center" style={{ color: C.greenInk }}>
+                      देखें <ChevronRight size={14} />
+                    </Link>
+                  </li>
+                ))}
+                <li className="flex items-center gap-2.5 px-3 h-10" style={{ borderTop: `1px solid ${C.border}`, color: C.text }}>
+                  <Timer size={17} className="shrink-0" style={{ color: C.muted }} />
+                  लाइव सिंक सक्रिय है (हर 30 सेकंड में अपडेट)
+                </li>
+              </ul>
+            </div>
+          </div>
+        </Layout>
       </div>
-    </Layout>
-    </div>
     </>
   )
 }
 
 /* =====================================================================
-   MOBILE DASHBOARD (phone, < lg) — duplicate of the prototype screen.
-   Header + bottom nav are fixed; everything else scrolls inside.
+   MOBILE DASHBOARD (phone, < lg)
    ===================================================================== */
 const M_GREEN = '#0b7a3e'
-
-const mStats = [
-  { icon: ShoppingBag, color: '#16a34a', tint: '#dcfce7', label: 'कुल बिक्री', data: dashboardStats.todaySales, sub: (d) => `${d.count} बिल` },
-  { icon: ShoppingCart, color: '#2563eb', tint: '#dbeafe', label: 'कुल खरीद', data: dashboardStats.todayPurchase, sub: (d) => `${d.count} बिल` },
-  { icon: ReceiptText, color: '#f59e0b', tint: '#ffedd5', label: 'कुल खर्च', data: dashboardStats.todayExpense, sub: (d) => `${d.count} खर्च` },
-  { icon: TrendingUp, color: '#16a34a', tint: '#dcfce7', label: 'कुल लाभ (अनुमानित)', data: dashboardStats.todayProfit, sub: () => 'इस माह' },
-]
 
 const mQuick = [
   { label: 'बिक्री करें', icon: ShoppingBag, color: '#16a34a', solid: true, to: '/sales-bill' },
@@ -267,8 +430,22 @@ const mNav = [
 
 const hideScrollbar = '[scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
 
-function MobileDashboard() {
+function MobileDashboard({
+  mStats,
+  activity,
+  monthRows,
+  salesVsPurchase,
+  reminderRows,
+  alertCount,
+  licenseDateText,
+  lastUpdated,
+  loading,
+  syncing,
+  error,
+  onRefresh,
+}) {
   const [menuOpen, setMenuOpen] = useState(false)
+  const navigate = useNavigate()
 
   return (
     <div className="lg:hidden fixed inset-0 z-50 mx-auto w-full max-w-[900px] bg-white flex flex-col overflow-hidden">
@@ -283,45 +460,76 @@ function MobileDashboard() {
           </div>
           <p className="mt-0.5 text-[clamp(10px,3vw,13px)] font-bold leading-none whitespace-nowrap" style={{ color: C.label }}>आपके व्यापार का सच्चा साथी</p>
         </div>
-        <button type="button" aria-label="Notifications" className="relative w-10 h-10 flex items-center justify-end" style={{ color: C.label }}>
+        <button
+          type="button"
+          aria-label="Notifications"
+          onClick={() => navigate('/reports')}
+          className="relative w-10 h-10 flex items-center justify-end"
+          style={{ color: C.label }}
+        >
           <Bell size={25} />
-          <span className="absolute top-0.5 right-[-4px] min-w-[17px] h-[17px] px-1 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center">3</span>
+          {alertCount > 0 && (
+            <span className="absolute top-0.5 right-[-4px] min-w-[17px] h-[17px] px-1 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center">
+              {alertCount}
+            </span>
+          )}
         </button>
       </header>
 
       {/* ---------- Scrolling body ---------- */}
       <main className={`flex-1 overflow-y-auto px-[clamp(12px,4vw,28px)] pt-2 pb-5 ${hideScrollbar}`}>
+        {error && (
+          <div className="mb-3 flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+            <span>{error}</span>
+            <button type="button" onClick={onRefresh} className="font-bold underline">रिफ्रेश</button>
+          </div>
+        )}
+
         {/* License banner */}
         <div className="flex items-center gap-3 rounded-xl px-3 py-3" style={{ background: '#edf6ee', border: '1px solid #cfe3d2' }}>
           <ShieldCheck size={42} fill="#15803d" stroke="#ffffff" strokeWidth={1.8} className="shrink-0" />
           <div className="flex-1 min-w-0">
             <p className="text-[clamp(14px,4vw,17px)] font-bold leading-snug" style={{ color: M_GREEN }}>License वैध है</p>
-            <p className="text-[12px] font-medium leading-snug mt-0.5" style={{ color: C.text }}>वैधता दिनांक : 17 मई 2025</p>
+            <p className="text-[12px] font-medium leading-snug mt-0.5" style={{ color: C.text }}>वैधता दिनांक : {licenseDateText}</p>
           </div>
-          <button type="button" className="shrink-0 h-9 px-3 rounded-lg bg-white text-[12px] font-bold inline-flex items-center gap-0.5" style={{ border: `1px solid ${M_GREEN}`, color: M_GREEN }}>
+          <Link
+            to="/settings"
+            className="shrink-0 h-9 px-3 rounded-lg bg-white text-[12px] font-bold inline-flex items-center gap-0.5"
+            style={{ border: `1px solid ${M_GREEN}`, color: M_GREEN }}
+          >
             नवीनीकरण करें <ChevronRight size={14} />
-          </button>
+          </Link>
         </div>
 
         {/* Today's summary */}
-        <div className="flex items-baseline justify-between mt-5 mb-2.5">
+        <div className="flex items-center justify-between mt-5 mb-2.5">
           <h3 className="text-[14.5px] font-bold" style={{ color: C.label }}>
             आज का सारांश <span className="font-medium text-[12px]">(संक्षेप में)</span>
           </h3>
-          <span className="text-[10.5px] font-medium" style={{ color: C.muted }}>अंतिम अपडेट : आज, 03:00 PM</span>
+          <button
+            type="button"
+            onClick={onRefresh}
+            className="inline-flex items-center gap-1 text-[10.5px] font-medium"
+            style={{ color: C.muted }}
+          >
+            <RefreshCw size={11} className={syncing ? 'animate-spin' : ''} />
+            अंतिम अपडेट : {loading ? '...' : `आज, ${lastUpdated || 'अभी'}`}
+          </button>
         </div>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           {mStats.map((s) => (
-            <div key={s.label} className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 rounded-xl bg-white px-3 py-3" style={cardStyle}>
+            <Link key={s.label} to={s.to} className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 rounded-xl bg-white px-3 py-3" style={cardStyle}>
               <span className="w-[clamp(36px,10.5vw,48px)] h-[clamp(36px,10.5vw,48px)] shrink-0 rounded-xl flex items-center justify-center" style={{ background: s.tint, color: s.color }}>
                 <s.icon size={24} />
               </span>
               <div className="min-w-[84px] flex-1">
                 <p className="text-[clamp(11px,3vw,13px)] font-semibold leading-tight" style={{ color: C.text }}>{s.label}</p>
-                <p className="text-[clamp(17px,5vw,22px)] font-bold leading-snug whitespace-nowrap" style={{ color: C.text }}>{formatINR(s.data.amount)}</p>
+                <p className="text-[clamp(17px,5vw,22px)] font-bold leading-snug whitespace-nowrap" style={{ color: s.valColor }}>
+                  {formatINR(s.data.amount)}
+                </p>
                 <p className="text-[11px] font-medium leading-tight" style={{ color: C.muted }}>{s.sub(s.data)}</p>
               </div>
-            </div>
+            </Link>
           ))}
         </div>
 
@@ -333,18 +541,24 @@ function MobileDashboard() {
           </Link>
         </div>
         <ul className="rounded-xl bg-white" style={cardStyle}>
-          {todayActivity.slice(0, 3).map((a, i) => {
-            const t = TYPE_STYLE[a.color] || TYPE_STYLE.blue
-            return (
-              <li key={a.ref} className="flex items-center gap-2 px-3 py-3 text-[clamp(10.5px,3vw,13px)]" style={{ color: C.text, ...(i ? { borderTop: `1px solid ${C.border}` } : {}) }}>
-                <t.icon size={16} className="shrink-0" style={{ color: t.color }} />
-                <span className="flex-1 min-w-0 font-medium leading-tight">{a.desc}</span>
-                <span className="w-[clamp(56px,17vw,96px)] shrink-0 text-center">{a.ref}</span>
-                <span className="w-[clamp(50px,15vw,84px)] shrink-0 text-right font-bold">{formatINR(a.amount)}</span>
-                <span className="w-[clamp(44px,13vw,76px)] shrink-0 text-right text-[clamp(9.5px,2.6vw,12px)]" style={{ color: C.muted }}>{a.time}</span>
-              </li>
-            )
-          })}
+          {activity.length === 0 ? (
+            <li className="px-3 py-5 text-center text-xs text-slate-400">
+              {loading ? 'लोड हो रहा है...' : 'आज कोई गतिविधि दर्ज नहीं की गई है।'}
+            </li>
+          ) : (
+            activity.slice(0, 3).map((a, i) => {
+              const t = TYPE_STYLE[a.color] || TYPE_STYLE.blue
+              return (
+                <li key={`${a.ref}-${i}`} className="flex items-center gap-2 px-3 py-3 text-[clamp(10.5px,3vw,13px)]" style={{ color: C.text, ...(i ? { borderTop: `1px solid ${C.border}` } : {}) }}>
+                  <t.icon size={16} className="shrink-0" style={{ color: t.color }} />
+                  <span className="flex-1 min-w-0 font-medium leading-tight">{a.desc}</span>
+                  <span className="w-[clamp(56px,17vw,96px)] shrink-0 text-center">{a.ref}</span>
+                  <span className="w-[clamp(50px,15vw,84px)] shrink-0 text-right font-bold">{formatINR(a.amount)}</span>
+                  <span className="w-[clamp(44px,13vw,76px)] shrink-0 text-right text-[clamp(9.5px,2.6vw,12px)]" style={{ color: C.muted }}>{a.time || 'आज'}</span>
+                </li>
+              )
+            })
+          )}
         </ul>
 
         {/* Quick actions */}
@@ -365,39 +579,44 @@ function MobileDashboard() {
 
         {/* ---- below the fold: slide down to see ---- */}
         <div className="mt-5 grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="rounded-xl bg-white px-4 pt-4 pb-4" style={cardStyle}>
-          <h3 className="text-[14.5px] font-bold mb-3" style={{ color: C.label }}>
-            माह का सारांश <span className="font-normal text-[12px]" style={{ color: C.text }}>(वर्तमान माह)</span>
-          </h3>
-          <ul className="rounded-lg text-[12.5px]" style={{ background: '#f8fafc' }}>
-            {monthRows.map((r, i) => (
-              <li key={r.label} className="flex items-center justify-between px-3 h-11" style={i ? { borderTop: `1px solid ${C.border}` } : undefined}>
-                <span className="flex items-center gap-2" style={{ color: C.text }}><r.icon size={15} style={{ color: r.color }} />{r.label}</span>
-                <span className="font-bold text-[14px]" style={{ color: r.valColor }}>{formatINR(r.value)}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-
-        <div className="rounded-xl bg-white px-3 pt-4 pb-3" style={cardStyle}>
-          <h3 className="text-[14.5px] font-bold mb-1 px-1" style={{ color: C.label }}>
-            बिक्री बनाम खरीद <span className="font-normal text-[12px]" style={{ color: C.text }}>(ग्राफ)</span>
-          </h3>
-          <div className="h-[190px]">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={salesVsPurchase} margin={{ left: -10, right: 4, top: 4 }} barGap={2}>
-                <CartesianGrid strokeDasharray="0" stroke="#eef1f6" vertical={false} />
-                <XAxis dataKey="date" tick={{ fontSize: 10.5, fill: C.text }} axisLine={false} tickLine={false} />
-                <YAxis tick={{ fontSize: 10.5, fill: C.text }} axisLine={false} tickLine={false} tickFormatter={(v) => (v === 0 ? '0' : `${v / 1000}K`)} />
-                <Tooltip formatter={(v) => formatINR(v)} />
-                <Legend verticalAlign="top" align="right" iconType="square" iconSize={10} wrapperStyle={{ fontSize: 11.5, paddingBottom: 4 }} />
-                <Bar dataKey="sales" name="बिक्री" fill="#16a34a" />
-                <Bar dataKey="purchase" name="खरीद" fill="#2563eb" />
-              </BarChart>
-            </ResponsiveContainer>
+          <div className="rounded-xl bg-white px-4 pt-4 pb-4" style={cardStyle}>
+            <h3 className="text-[14.5px] font-bold mb-3" style={{ color: C.label }}>
+              माह का सारांश <span className="font-normal text-[12px]" style={{ color: C.text }}>(वर्तमान माह)</span>
+            </h3>
+            <ul className="rounded-lg text-[12.5px]" style={{ background: '#f8fafc' }}>
+              {monthRows.map((r, i) => (
+                <li key={r.label} className="flex items-center justify-between px-3 h-11" style={i ? { borderTop: `1px solid ${C.border}` } : undefined}>
+                  <span className="flex items-center gap-2" style={{ color: C.text }}><r.icon size={15} style={{ color: r.color }} />{r.label}</span>
+                  <span className="font-bold text-[14px]" style={{ color: r.valColor }}>{formatINR(r.value)}</span>
+                </li>
+              ))}
+            </ul>
           </div>
-        </div>
 
+          <div className="rounded-xl bg-white px-3 pt-4 pb-3" style={cardStyle}>
+            <h3 className="text-[14.5px] font-bold mb-1 px-1" style={{ color: C.label }}>
+              बिक्री बनाम खरीद <span className="font-normal text-[12px]" style={{ color: C.text }}>(ग्राफ)</span>
+            </h3>
+            <div className="h-[190px]">
+              {salesVsPurchase.length === 0 ? (
+                <div className="h-full flex items-center justify-center text-xs text-slate-400">
+                  {loading ? 'लोड हो रहा है...' : 'ग्राफ़ के लिए अभी पर्याप्त डेटा नहीं है।'}
+                </div>
+              ) : (
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={salesVsPurchase} margin={{ left: -10, right: 4, top: 4 }} barGap={2}>
+                    <CartesianGrid strokeDasharray="0" stroke="#eef1f6" vertical={false} />
+                    <XAxis dataKey="date" tick={{ fontSize: 10.5, fill: C.text }} axisLine={false} tickLine={false} />
+                    <YAxis tick={{ fontSize: 10.5, fill: C.text }} axisLine={false} tickLine={false} tickFormatter={(v) => (v === 0 ? '0' : `${v / 1000}K`)} />
+                    <Tooltip formatter={(v) => formatINR(v)} />
+                    <Legend verticalAlign="top" align="right" iconType="square" iconSize={10} wrapperStyle={{ fontSize: 11.5, paddingBottom: 4 }} />
+                    <Bar dataKey="sales" name="बिक्री" fill="#16a34a" />
+                    <Bar dataKey="purchase" name="खरीद" fill="#2563eb" />
+                  </BarChart>
+                </ResponsiveContainer>
+              )}
+            </div>
+          </div>
         </div>
 
         <div className="rounded-xl bg-white px-4 pt-4 pb-4 mt-4" style={cardStyle}>
@@ -412,7 +631,7 @@ function MobileDashboard() {
                     <p className="leading-snug" style={{ color: C.muted }}>{r.sub}</p>
                   </div>
                 </div>
-                <Link to="/reports" className="font-semibold shrink-0 flex items-center" style={{ color: M_GREEN }}>
+                <Link to={r.to} className="font-semibold shrink-0 flex items-center" style={{ color: M_GREEN }}>
                   देखें <ChevronRight size={14} />
                 </Link>
               </li>
